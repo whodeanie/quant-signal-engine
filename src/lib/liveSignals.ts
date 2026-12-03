@@ -10,7 +10,7 @@
 // of what the rules currently think, which is the thing worth watching.
 
 import type { Bar, Side, StrategyId } from "./types";
-import { fetchBarsDetailed, type Coverage } from "./marketData";
+import { fetchBarsDetailed, type BarSource, type Coverage } from "./marketData";
 import { runStrategy, STRATEGY_META, DEFAULT_PARAMS } from "./strategies";
 import { rsi, sma, bollinger } from "./indicators";
 
@@ -48,6 +48,8 @@ export type SymbolSnapshot = {
   spark: SparkPoint[];
   strategies: StrategyState[];
   coverage: Coverage;
+  /** Which data source actually answered, for the health probe and the UI. */
+  source: BarSource;
 };
 
 export type LiveSnapshot = {
@@ -164,7 +166,7 @@ const READINGS: Record<StrategyId, (bars: Bar[]) => string> = {
 const ALL_STRATEGIES: StrategyId[] = ["ma_crossover", "rsi_mean_reversion", "bollinger_breakout"];
 
 export async function snapshotSymbol(symbol: string): Promise<SymbolSnapshot> {
-  const { bars, coverage } = await fetchBarsDetailed(symbol, isoDaysAgo(LOOKBACK_DAYS), todayIso());
+  const { bars, coverage, source } = await fetchBarsDetailed(symbol, isoDaysAgo(LOOKBACK_DAYS), todayIso());
   if (bars.length < 30) {
     throw new Error(`Only ${bars.length} bars available for ${symbol}, need at least 30.`);
   }
@@ -195,7 +197,8 @@ export async function snapshotSymbol(symbol: string): Promise<SymbolSnapshot> {
     lastBarDate: lastBar.date,
     spark: bars.slice(-SPARK_BARS).map((b) => ({ date: b.date, close: b.adjClose })),
     strategies,
-    coverage
+    coverage,
+    source
   };
 }
 
