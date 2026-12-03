@@ -8,13 +8,14 @@
 //   3. Alpha Vantage TIME_SERIES_DAILY_ADJUSTED (free tier 500 req per day,
 //      requires ALPHA_VANTAGE_API_KEY).
 //
-// Caching: results are cached in memory for the lifetime of the server process,
-// keyed by symbol and date range. This is enough to make repeated backtests
-// against the same window snappy. Production deployments should swap in a
-// persistent cache.
+// Caching: results are held in a bounded cache whose entries expire. See
+// cache.ts for why the lifetime of the process was the wrong answer. The short
+// version is that a window ending today keeps changing while the market is
+// open, and a process that stays up all day has to notice.
 
 import yahooFinance from "yahoo-finance2";
 import type { Bar } from "./types";
+import { TtlCache, type CacheStats } from "./cache";
 
 export type BarSource = "nasdaq" | "yahoo" | "alphavantage";
 
@@ -49,10 +50,65 @@ export type Coverage = {
 const START_TOLERANCE_DAYS = 10;
 
 type CacheKey = string;
-const memoryCache = new Map<CacheKey, BarsResult>();
+
+/**
+ * How long a cached answer stays good.
+ *
+ * A window whose end date is today or later is still being written to: the
+ * session is open, or the close has not been published yet, and new bars land
+ * inside the window we already asked for. Five minutes is short enough that
+ * the live page tracks the day and long enough that a page refresh, or four
+ * symbols on one snapshot, does not mean four more round trips to NASDAQ.
+ *
+ * A window that ended in the past is settled history. It changes only when a
+ * split or a dividend restates the adjusted closes, which is a once in a while
+ * event, so twelve hours is generous and still bounded.
+ */
+const LIVE_TTL_MS = 5 * 60 * 1000;
+const HISTORY_TTL_MS = 12 * 60 * 60 * 1000;
+
+/**
+ * Entries, not bytes. Each entry is one symbol over one window, so roughly
+ * 1,100 bars at the live lookback, which is a few hundred kilobytes at worst.
+ * 256 of those is small, and the cap is what stops a long running process from
+ * keeping every symbol it has ever been asked for.
+ */
+const MAX_CACHE_ENTRIES = 256;
+
+const barsCache = new TtlCache<BarsResult>(MAX_CACHE_ENTRIES);
 
 function makeKey(symbol: string, from: string, to: string): CacheKey {
   return `${symbol.toUpperCase()}|${from}|${to}`;
+}
+
+function utcToday(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+/**
+ * Live window or settled history, decided by whether `to` has already passed.
+ * Exported because it is the whole of the stale data fix and deserves a test
+ * that does not need the network.
+ */
+export function cacheTtlForWindow(to: string, today: string = utcToday()): number {
+  return to >= today ? LIVE_TTL_MS : HISTORY_TTL_MS;
+}
+
+export const CACHE_TTL = { live: LIVE_TTL_MS, history: HISTORY_TTL_MS } as const;
+
+/** For the health endpoint. Counters only, no market data. */
+export function barsCacheStats(): CacheStats {
+  return barsCache.stats();
+}
+
+/** Drop expired entries. Safe to call on a timer. */
+export function pruneBarsCache(): number {
+  return barsCache.prune();
+}
+
+/** Testing seam, and a way to force a refetch after a data source is fixed. */
+export function clearBarsCache(): void {
+  barsCache.clear();
 }
 
 function daysBetween(a: string, b: string): number {
@@ -94,7 +150,7 @@ function describeCoverage(
  */
 export async function fetchBarsDetailed(symbol: string, from: string, to: string): Promise<BarsResult> {
   const key = makeKey(symbol, from, to);
-  const cached = memoryCache.get(key);
+  const cached = barsCache.get(key);
   if (cached) return cached;
 
   let bars: Bar[] = [];
@@ -154,7 +210,7 @@ export async function fetchBarsDetailed(symbol: string, from: string, to: string
   }
 
   const result: BarsResult = { bars, source, coverage };
-  memoryCache.set(key, result);
+  barsCache.set(key, result, cacheTtlForWindow(to));
   return result;
 }
 
