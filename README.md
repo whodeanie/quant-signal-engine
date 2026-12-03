@@ -44,13 +44,13 @@ The summary statistics include total return, annualized return, Sharpe ratio, ma
 * NASDAQ public quote API as the primary market data source. Free, no API key, reliable from serverless. Returns up to about five years of daily history.
 * yahoo-finance2 as a secondary source. Free, no API key, but Yahoo aggressively rate limits serverless IPs.
 * Alpha Vantage as a tertiary source. Free tier is 500 requests per day, requires a key.
-* Optional OpenAI-compatible commentary endpoint. If `GROQ_API_KEY` is not set, the app returns deterministic fallback commentary.
+* Optional Claude commentary through the Anthropic SDK, on `claude-opus-5-5` at low effort. If `ANTHROPIC_API_KEY` is not set, or the call fails for any reason, the app returns deterministic fallback commentary and the panel badge says which one wrote it. Note that the API key is billed per token through the Anthropic Console and is separate from a Claude.ai Pro or Max subscription.
 
 ## Local development
 
 ```bash
 npm install
-cp .env.example .env.local   # optional. add GROQ_API_KEY for AI commentary
+cp .env.example .env.local   # optional. add ANTHROPIC_API_KEY for AI commentary
 npm run dev
 ```
 
@@ -102,7 +102,7 @@ tests/
 
 ## Deployment
 
-The repo is structured for one click Vercel import. Set `GROQ_API_KEY` in the project's environment variables for AI commentary, otherwise the deterministic fallback commentary is used.
+The repo is structured for one click Vercel import. Set `ANTHROPIC_API_KEY` in the project's environment variables for AI commentary, otherwise the deterministic fallback commentary is used.
 
 ## License
 
