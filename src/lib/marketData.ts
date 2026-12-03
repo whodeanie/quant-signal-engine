@@ -16,6 +16,7 @@
 import yahooFinance from "yahoo-finance2";
 import type { Bar } from "./types";
 import { TtlCache, type CacheStats } from "./cache";
+import { callProvider, CircuitOpenError } from "./resilience";
 
 export type BarSource = "nasdaq" | "yahoo" | "alphavantage";
 
@@ -159,7 +160,7 @@ export async function fetchBarsDetailed(symbol: string, from: string, to: string
 
   // 1. NASDAQ first (most reliable from serverless).
   try {
-    bars = await fetchNasdaq(symbol, from, to);
+    bars = await callProvider("nasdaq", () => fetchNasdaq(symbol, from, to));
     if (bars.length > 0) source = "nasdaq";
   } catch (err) {
     errors.push(`NASDAQ: ${errMsg(err)}`);
@@ -169,7 +170,7 @@ export async function fetchBarsDetailed(symbol: string, from: string, to: string
   //    also the fallback when NASDAQ answers but cannot reach back far enough.
   if (bars.length === 0) {
     try {
-      bars = await fetchYahoo(symbol, from, to);
+      bars = await callProvider("yahoo", () => fetchYahoo(symbol, from, to));
       if (bars.length > 0) source = "yahoo";
     } catch (err) {
       errors.push(`Yahoo: ${errMsg(err)}`);
@@ -179,7 +180,7 @@ export async function fetchBarsDetailed(symbol: string, from: string, to: string
   // 3. Alpha Vantage (only when key is set).
   if (bars.length === 0 && process.env.ALPHA_VANTAGE_API_KEY) {
     try {
-      const all = await fetchAlphaVantage(symbol);
+      const all = await callProvider("alphavantage", () => fetchAlphaVantage(symbol));
       bars = all.filter((b) => b.date >= from && b.date <= to);
       if (bars.length > 0) source = "alphavantage";
     } catch (err) {
@@ -198,7 +199,7 @@ export async function fetchBarsDetailed(symbol: string, from: string, to: string
   let coverage = describeCoverage(symbol, from, to, bars, source);
   if (coverage.truncated && source === "nasdaq") {
     try {
-      const deeper = await fetchYahoo(symbol, from, to);
+      const deeper = await callProvider("yahoo", () => fetchYahoo(symbol, from, to));
       if (deeper.length > 0 && deeper[0]!.date < bars[0]!.date) {
         bars = deeper;
         source = "yahoo";
@@ -417,15 +418,42 @@ async function fetchAlphaVantage(symbol: string): Promise<Bar[]> {
   return bars;
 }
 
+export type SymbolMatch = { symbol: string; name: string };
+
+/**
+ * The outcome of a symbol lookup, with "nothing matched" kept separate from
+ * "the lookup is not working".
+ *
+ * The old version returned a bare array and swallowed every error with
+ * `catch { return [] }`. So when Yahoo started answering the search endpoint
+ * with the words "Too Many Requests", every query in the app came back as an
+ * empty list and the box said there was no such symbol. A throttled upstream
+ * and a typo looked identical, which is the worst way for a dependency to
+ * fail: silently, and in a way that blames the user.
+ */
+export type SymbolSearchResult =
+  | { status: "ok"; results: SymbolMatch[] }
+  | { status: "unavailable"; results: []; message: string };
+
 /**
  * Symbol autocomplete using Yahoo Finance search. Returns up to 8 candidates.
+ *
+ * Yahoo is the only source here, and it rate limits hard, which is exactly why
+ * the result type has to be able to say so.
  */
-export async function searchSymbols(query: string): Promise<{ symbol: string; name: string }[]> {
-  if (!query.trim()) return [];
+export async function searchSymbols(query: string): Promise<SymbolSearchResult> {
+  if (!query.trim()) return { status: "ok", results: [] };
   try {
-    const result = await yahooFinance.search(query, { quotesCount: 8, newsCount: 0 });
+    const result = await callProvider(
+      "yahoo_search",
+      () => yahooFinance.search(query, { quotesCount: 8, newsCount: 0 }),
+      // Autocomplete runs on a keystroke debounce. A long retry budget would
+      // queue behind the next keystroke and make the box feel stuck, so one
+      // quick retry and then an honest answer.
+      { retry: { attempts: 2, baseDelayMs: 250, maxDelayMs: 500 } }
+    );
     const quotes = result.quotes ?? [];
-    return quotes
+    const results = quotes
       .filter((q) => "symbol" in q && q.symbol)
       .map((q) => {
         const symbol = (q as { symbol?: string }).symbol ?? "";
@@ -436,7 +464,15 @@ export async function searchSymbols(query: string): Promise<{ symbol: string; na
         return { symbol, name };
       })
       .filter((x) => x.symbol);
-  } catch {
-    return [];
+    return { status: "ok", results };
+  } catch (err) {
+    return {
+      status: "unavailable",
+      results: [],
+      message:
+        err instanceof CircuitOpenError
+          ? "Symbol lookup is paused because Yahoo is rate limiting. Type the ticker directly."
+          : "Symbol lookup is unavailable right now. Type the ticker directly."
+    };
   }
 }

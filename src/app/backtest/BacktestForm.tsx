@@ -45,6 +45,8 @@ export default function BacktestForm() {
 
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
+  /** Set when the lookup itself is down, as opposed to finding nothing. */
+  const [suggestNote, setSuggestNote] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -53,17 +55,29 @@ export default function BacktestForm() {
   const [coverage, setCoverage] = useState<Coverage | null>(null);
   const autoRunRef = useRef(Boolean(search.get("symbol")));
 
-  // Symbol autocomplete
+  // Symbol autocomplete.
+  //
+  // The lookup goes to Yahoo, which rate limits, and when it does the honest
+  // answer is "the lookup is down, type the ticker" rather than an empty list
+  // that reads as "no such symbol". The route says which by answering 503, so
+  // this keeps the two apart instead of flattening both to nothing.
   useEffect(() => {
     const q = symbol.trim();
     if (!q || q.length < 1) return;
     const handle = setTimeout(async () => {
       try {
         const res = await fetch(`/api/symbols?q=${encodeURIComponent(q)}`);
-        const json = (await res.json()) as { results?: Suggestion[] };
+        const json = (await res.json()) as { results?: Suggestion[]; message?: string };
+        if (res.status === 503) {
+          setSuggestions([]);
+          setSuggestNote(json.message ?? "Symbol lookup is unavailable. Type the ticker directly.");
+          return;
+        }
         setSuggestions(json.results ?? []);
+        setSuggestNote(null);
       } catch {
         setSuggestions([]);
+        setSuggestNote("Symbol lookup could not be reached. Type the ticker directly.");
       }
     }, 220);
     return () => clearTimeout(handle);
@@ -129,13 +143,21 @@ export default function BacktestForm() {
             onChange={(e) => {
               const nextSymbol = e.target.value.toUpperCase();
               setSymbol(nextSymbol);
-              if (!nextSymbol.trim()) setSuggestions([]);
+              if (!nextSymbol.trim()) {
+                setSuggestions([]);
+                setSuggestNote(null);
+              }
               setShowSuggestions(true);
             }}
             onFocus={() => setShowSuggestions(true)}
             onBlur={() => setTimeout(() => setShowSuggestions(false), 150)}
             placeholder="AAPL"
           />
+          {suggestNote && (
+            <p className="mt-1 text-xs text-signal-gold" role="status">
+              {suggestNote}
+            </p>
+          )}
           {showSuggestions && suggestions.length > 0 && (
             <ul className="absolute z-20 mt-1 w-full rounded-md border border-ink-600 bg-ink-800 shadow-lg max-h-64 overflow-y-auto">
               {suggestions.map((s) => (

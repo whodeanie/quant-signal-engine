@@ -7,12 +7,21 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const q = (searchParams.get("q") ?? "").trim();
-  if (!q) return NextResponse.json({ results: [] });
-  try {
-    const results = await searchSymbols(q);
-    return NextResponse.json({ results });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "unknown error";
-    return NextResponse.json({ error: message, results: [] }, { status: 500 });
+  if (!q) return NextResponse.json({ status: "ok", results: [] });
+
+  const outcome = await searchSymbols(q);
+
+  // 503 rather than 200, because an empty list and a broken lookup are not the
+  // same answer and a caller has to be able to tell them apart. Retry-After
+  // reflects the breaker cooldown so a client can back off instead of hammering.
+  if (outcome.status === "unavailable") {
+    return NextResponse.json(outcome, {
+      status: 503,
+      headers: { "retry-after": "60", "cache-control": "no-store" }
+    });
   }
+
+  return NextResponse.json(outcome, {
+    headers: { "cache-control": "no-store" }
+  });
 }
