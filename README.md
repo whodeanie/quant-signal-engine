@@ -24,6 +24,7 @@ Each strategy is run against historical OHLC data through a walk forward backtes
 * Slippage and per share commission are configurable, default to zero.
 * Trades, equity curve, and daily returns are tracked bar by bar.
 * Input data is validated before the simulation runs: bars must be sorted, OHLC values must be positive, and risk settings must stay within explicit bounds.
+* The window you ask for is not always the window you get. Free data sources cap how far back they reach, and the NASDAQ endpoint stops at roughly five years. When the returned history is shorter than the request, the app says so on the results page instead of quietly measuring a different period, because the buy and hold benchmark moves with it. It also retries against a deeper source before settling for the shorter history.
 
 The summary statistics include total return, annualized return, Sharpe ratio, max drawdown, win rate, average winning and losing trade percentage, longest losing streak, and the buy and hold benchmark return for the same window.
 
@@ -67,6 +68,7 @@ The test suite covers the indicator math (SMA, RSI, Bollinger, rolling standard 
 ## Pages
 
 * `/` Landing page with three featured backtests.
+* `/live` Live signal monitor. Pick a watchlist of up to eight symbols and see what each of the three rule sets says right now, read from the latest daily close: current position, how long it has been held, the indicator reading behind the call, a per symbol sparkline, a rebased comparison chart, and how much of the watchlist each rule wants to hold. Optional auto refresh at 30 seconds, 1 minute or 5 minutes. Read only. It does not place orders.
 * `/backtest` Form to configure and run a single backtest. Renders the equity curve, drawdown, summary statistics, trade log, and AI commentary panel.
 * `/strategies` Detail pages for each strategy, including the math, the rules, when each shines, and when each suffers.
 * `/portfolio` A paper trading dashboard. Pick a starting capital and a basket of (symbol, strategy) subscriptions. Saved to localStorage. No auth, no execution.
@@ -79,13 +81,15 @@ src/
     indicators.ts     SMA, RSI, Bollinger, rolling stdev
     strategies.ts     Three strategy implementations and meta
     backtester.ts     Walk forward engine and statistics
-    marketData.ts     Yahoo and Alpha Vantage market data
+    marketData.ts     NASDAQ, Yahoo and Alpha Vantage market data, with coverage reporting
+    liveSignals.ts    Current signal state per symbol, read only
     aiCommentary.ts   Groq commentary with deterministic fallback
     types.ts          Shared types
     format.ts         Display formatters
   app/
     api/
       backtest/route.ts   POST endpoint for backtests
+      live/route.ts       GET endpoint for live signal snapshots
       symbols/route.ts    GET endpoint for symbol search
     backtest/             Backtest page and form
     strategies/           Strategy detail pages

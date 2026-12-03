@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { fetchBars } from "@/lib/marketData";
+import { fetchBarsDetailed } from "@/lib/marketData";
 import { runBacktest } from "@/lib/backtester";
 import { generateAICommentary } from "@/lib/aiCommentary";
 import type { BacktestResult, StrategyId } from "@/lib/types";
@@ -39,7 +39,7 @@ export async function POST(req: Request) {
     const capital = Math.max(100, Math.min(body.capital ?? 10000, 10_000_000));
     const maxPositionFraction = Math.max(0.05, Math.min(body.maxPositionFraction ?? 0.25, 1));
 
-    const bars = await fetchBars(symbol, from, to);
+    const { bars, source, coverage } = await fetchBarsDetailed(symbol, from, to);
     if (bars.length < 30) {
       return NextResponse.json({ error: "Not enough bars in this window. Try a longer date range." }, { status: 400 });
     }
@@ -58,7 +58,7 @@ export async function POST(req: Request) {
     delete lite.bars;
     delete lite.signals;
 
-    return NextResponse.json({ result: lite, commentary });
+    return NextResponse.json({ result: lite, commentary, source, coverage });
   } catch (err) {
     const message = err instanceof Error ? err.message : "unknown error";
     console.error("[/api/backtest]", err);

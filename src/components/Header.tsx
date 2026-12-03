@@ -9,6 +9,7 @@ export function Header() {
           <span className="text-ink-50"> Signal Engine</span>
         </Link>
         <nav className="flex items-center gap-4 text-sm">
+          <Link href="/live" className="muted hover:text-ink-50">Live</Link>
           <Link href="/backtest" className="muted hover:text-ink-50">Backtest</Link>
           <Link href="/strategies" className="muted hover:text-ink-50">Strategies</Link>
           <Link href="/portfolio" className="muted hover:text-ink-50">Paper</Link>

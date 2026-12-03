@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import type { AICommentary, BacktestResult, StrategyId } from "@/lib/types";
+import type { Coverage } from "@/lib/marketData";
 import { STRATEGY_META } from "@/lib/strategies";
 import { EquityChart } from "@/components/EquityChart";
 import { DrawdownChart } from "@/components/DrawdownChart";
@@ -49,6 +50,7 @@ export default function BacktestForm() {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<LiteResult | null>(null);
   const [commentary, setCommentary] = useState<AICommentary | null>(null);
+  const [coverage, setCoverage] = useState<Coverage | null>(null);
   const autoRunRef = useRef(Boolean(search.get("symbol")));
 
   // Symbol autocomplete
@@ -79,6 +81,7 @@ export default function BacktestForm() {
       setError(null);
       setResult(null);
       setCommentary(null);
+      setCoverage(null);
       router.replace(`/backtest?${queryString}`);
       try {
         const res = await fetch("/api/backtest", {
@@ -86,12 +89,18 @@ export default function BacktestForm() {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ symbol, strategy, from, to, capital, maxPositionFraction: maxFrac })
         });
-        const json = (await res.json()) as { result?: LiteResult; commentary?: AICommentary; error?: string };
+        const json = (await res.json()) as {
+          result?: LiteResult;
+          commentary?: AICommentary;
+          coverage?: Coverage;
+          error?: string;
+        };
         if (!res.ok || !json.result) {
           throw new Error(json.error ?? `Server returned ${res.status}`);
         }
         setResult(json.result);
         setCommentary(json.commentary ?? null);
+        setCoverage(json.coverage ?? null);
       } catch (err) {
         setError(err instanceof Error ? err.message : "unknown error");
       } finally {
@@ -216,6 +225,16 @@ export default function BacktestForm() {
               </p>
             </div>
           </header>
+
+          {coverage?.truncated && (
+            <div
+              role="status"
+              className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200"
+            >
+              <span className="font-semibold">Shorter window than you asked for. </span>
+              {coverage.note}
+            </div>
+          )}
 
           <StatsGrid stats={result.stats} />
 

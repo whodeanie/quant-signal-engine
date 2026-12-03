@@ -16,32 +16,105 @@
 import yahooFinance from "yahoo-finance2";
 import type { Bar } from "./types";
 
+export type BarSource = "nasdaq" | "yahoo" | "alphavantage";
+
+/**
+ * Bars plus an honest account of what the data source actually covered.
+ *
+ * This matters more than it looks. The NASDAQ endpoint caps at roughly five
+ * years of daily history, so a ten year request silently comes back as five.
+ * Every statistic downstream, the buy and hold benchmark included, is then
+ * computed over a different window than the one that was asked for. Reporting
+ * `coverage` lets the caller say so out loud instead of quietly moving the
+ * goalposts.
+ */
+export type BarsResult = {
+  bars: Bar[];
+  source: BarSource;
+  coverage: Coverage;
+};
+
+export type Coverage = {
+  requestedFrom: string;
+  requestedTo: string;
+  actualFrom: string;
+  actualTo: string;
+  /** True when the source could not reach back as far as the request asked. */
+  truncated: boolean;
+  /** Human readable explanation, only set when truncated is true. */
+  note?: string;
+};
+
+/** Calendar days of slack before a gap counts as truncation rather than a weekend or a holiday. */
+const START_TOLERANCE_DAYS = 10;
+
 type CacheKey = string;
-const memoryCache = new Map<CacheKey, Bar[]>();
+const memoryCache = new Map<CacheKey, BarsResult>();
 
 function makeKey(symbol: string, from: string, to: string): CacheKey {
   return `${symbol.toUpperCase()}|${from}|${to}`;
 }
 
-export async function fetchBars(symbol: string, from: string, to: string): Promise<Bar[]> {
+function daysBetween(a: string, b: string): number {
+  const ms = new Date(`${b}T00:00:00Z`).getTime() - new Date(`${a}T00:00:00Z`).getTime();
+  return Math.round(ms / 86_400_000);
+}
+
+function describeCoverage(
+  symbol: string,
+  requestedFrom: string,
+  requestedTo: string,
+  bars: Bar[],
+  source: BarSource
+): Coverage {
+  const actualFrom = bars[0]!.date;
+  const actualTo = bars[bars.length - 1]!.date;
+  const missingAtStart = daysBetween(requestedFrom, actualFrom);
+  const truncated = missingAtStart > START_TOLERANCE_DAYS;
+
+  const sourceLabel =
+    source === "nasdaq" ? "NASDAQ" : source === "yahoo" ? "Yahoo Finance" : "Alpha Vantage";
+
+  return {
+    requestedFrom,
+    requestedTo,
+    actualFrom,
+    actualTo,
+    truncated,
+    note: truncated
+      ? `${sourceLabel} only returned history for ${symbol} back to ${actualFrom}, not the requested ${requestedFrom}. ` +
+        `Every statistic below, including the buy and hold benchmark, is measured over ${actualFrom} to ${actualTo}.`
+      : undefined
+  };
+}
+
+/**
+ * Fetch bars and report what was actually covered. Prefer this over fetchBars
+ * anywhere the result is shown to a person.
+ */
+export async function fetchBarsDetailed(symbol: string, from: string, to: string): Promise<BarsResult> {
   const key = makeKey(symbol, from, to);
   const cached = memoryCache.get(key);
   if (cached) return cached;
 
   let bars: Bar[] = [];
+  let source: BarSource | null = null;
   const errors: string[] = [];
 
   // 1. NASDAQ first (most reliable from serverless).
   try {
     bars = await fetchNasdaq(symbol, from, to);
+    if (bars.length > 0) source = "nasdaq";
   } catch (err) {
     errors.push(`NASDAQ: ${errMsg(err)}`);
   }
 
-  // 2. Yahoo as a second try.
+  // 2. Yahoo as a second try. It carries deeper history than NASDAQ, so it is
+  //    also the fallback when NASDAQ answers but cannot reach back far enough.
   if (bars.length === 0) {
     try {
       bars = await fetchYahoo(symbol, from, to);
+      if (bars.length > 0) source = "yahoo";
     } catch (err) {
       errors.push(`Yahoo: ${errMsg(err)}`);
     }
@@ -52,19 +125,42 @@ export async function fetchBars(symbol: string, from: string, to: string): Promi
     try {
       const all = await fetchAlphaVantage(symbol);
       bars = all.filter((b) => b.date >= from && b.date <= to);
+      if (bars.length > 0) source = "alphavantage";
     } catch (err) {
       errors.push(`Alpha Vantage: ${errMsg(err)}`);
     }
   }
 
-  if (bars.length === 0) {
+  if (bars.length === 0 || !source) {
     throw new Error(
       `No bars returned for ${symbol} between ${from} and ${to}. Sources tried: ${errors.join(" | ") || "none reached"}`
     );
   }
 
-  memoryCache.set(key, bars);
-  return bars;
+  // When the primary source short changed the window, see whether a deeper
+  // source can do better before settling for the shorter history.
+  let coverage = describeCoverage(symbol, from, to, bars, source);
+  if (coverage.truncated && source === "nasdaq") {
+    try {
+      const deeper = await fetchYahoo(symbol, from, to);
+      if (deeper.length > 0 && deeper[0]!.date < bars[0]!.date) {
+        bars = deeper;
+        source = "yahoo";
+        coverage = describeCoverage(symbol, from, to, bars, source);
+      }
+    } catch {
+      // Keep the shorter NASDAQ history and report the truncation honestly.
+    }
+  }
+
+  const result: BarsResult = { bars, source, coverage };
+  memoryCache.set(key, result);
+  return result;
+}
+
+/** Bars only. Kept for callers that genuinely do not care about coverage. */
+export async function fetchBars(symbol: string, from: string, to: string): Promise<Bar[]> {
+  return (await fetchBarsDetailed(symbol, from, to)).bars;
 }
 
 function errMsg(e: unknown): string {
